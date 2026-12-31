@@ -17,17 +17,19 @@ from flask_cors import CORS
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
+
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 
-# =========================================
+# ==========================================
 # CONFIGURATION
-# =========================================
+# ==========================================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 DATABASE = os.path.join(BASE_DIR, "meetings.db")
+
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -37,22 +39,26 @@ ALLOWED_EXTENSIONS = {
 }
 
 app = Flask(__name__)
+
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+
 SECRET_KEY = os.environ.get("FLASK_SECRET_KEY")
+
 if not SECRET_KEY:
     raise RuntimeError(
-        "FLASK_SECRET_KEY is missing. Create backend/.env and set a secret key."
+        "FLASK_SECRET_KEY is missing. Add it to backend/.env"
     )
+
 app.config["SECRET_KEY"] = SECRET_KEY
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
+app.config["SESSION_COOKIE_SECURE"] = (
+    os.environ.get("COOKIE_SECURE", "false").lower() == "true"
+)
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
 
-# Allow local Vite development URLs on any port.
-# This avoids CORS failures when Vite switches from 5173 to 5174, etc.
-# Keep the frontend and backend on the same hostname (localhost) for session cookies.
 LOCAL_DEV_ORIGINS = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+
 CORS(
     app,
     resources={r"/*": {"origins": LOCAL_DEV_ORIGINS}},
@@ -65,18 +71,20 @@ except Exception:
     pass
 
 
-# =========================================
-# WHISPER
-# =========================================
+# ==========================================
+# LOAD WHISPER
+# ==========================================
 
 print("Loading Whisper Tiny model...")
+
 model = whisper.load_model("tiny")
+
 print("Whisper model loaded successfully!")
 
 
-# =========================================
+# ==========================================
 # DATABASE
-# =========================================
+# ==========================================
 
 def get_db():
     connection = sqlite3.connect(DATABASE)
@@ -85,6 +93,7 @@ def get_db():
 
 
 def initialize_database():
+
     connection = get_db()
 
     connection.execute("""
@@ -110,13 +119,15 @@ def initialize_database():
         )
     """)
 
-    # Add user_id to an existing meetings table without deleting old records.
     meeting_columns = {
         row["name"] for row in
         connection.execute("PRAGMA table_info(meetings)").fetchall()
     }
+
     if "user_id" not in meeting_columns:
-        connection.execute("ALTER TABLE meetings ADD COLUMN user_id INTEGER")
+        connection.execute(
+            "ALTER TABLE meetings ADD COLUMN user_id INTEGER"
+        )
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS action_items (
@@ -133,7 +144,6 @@ def initialize_database():
         )
     """)
 
-    # Migrate missing columns if an older task table exists.
     columns = {
         row["name"] for row in
         connection.execute("PRAGMA table_info(action_items)").fetchall()
@@ -153,12 +163,13 @@ def initialize_database():
                 f"ALTER TABLE action_items ADD COLUMN {column} {definition}"
             )
 
-    # Migrate action items from old meeting summaries.
+    # Restore old action items if they exist in saved summaries.
     old_meetings = connection.execute(
         "SELECT id, summary_json FROM meetings"
     ).fetchall()
 
     for meeting in old_meetings:
+
         count = connection.execute(
             "SELECT COUNT(*) FROM action_items WHERE meeting_id = ?",
             (meeting["id"],)
@@ -167,20 +178,20 @@ def initialize_database():
         if count == 0:
             try:
                 summary = json.loads(meeting["summary_json"])
-                old_actions = summary.get("action_item_details", [])
 
-                for item in old_actions:
+                for item in summary.get("action_item_details", []):
                     if not isinstance(item, dict):
                         continue
 
-                    task = item.get("task", "").strip()
+                    task = str(item.get("task", "")).strip()
+
                     if not task:
                         continue
 
                     connection.execute("""
                         INSERT INTO action_items
-                        (meeting_id, task, assigned_to, deadline, status,
-                         source_sentence, created_at)
+                        (meeting_id, task, assigned_to, deadline,
+                         status, source_sentence, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                     """, (
                         meeting["id"],
@@ -191,7 +202,8 @@ def initialize_database():
                         item.get("source_sentence", ""),
                         datetime.now().isoformat(timespec="seconds")
                     ))
-            except (ValueError, TypeError, KeyError, AttributeError):
+
+            except (ValueError, TypeError, AttributeError):
                 pass
 
     connection.commit()
@@ -199,40 +211,59 @@ def initialize_database():
 
 
 def login_required(function):
+
     @wraps(function)
     def decorated(*args, **kwargs):
+
         if not session.get("user_id"):
-            return jsonify({"error": "Please log in to continue."}), 401
+            return jsonify({
+                "error": "Please log in to continue."
+            }), 401
+
         return function(*args, **kwargs)
+
     return decorated
 
 
 initialize_database()
 
 
-# =========================================
+# ==========================================
 # AUTHENTICATION
-# =========================================
+# ==========================================
 
 @app.route("/auth/register", methods=["POST"])
 def register():
+
     data = request.get_json(silent=True) or {}
+
     name = str(data.get("name", "")).strip()
     email = str(data.get("email", "")).strip().lower()
     password = data.get("password", "")
 
     if not name or not email or not password:
-        return jsonify({"error": "Name, email and password are required."}), 400
+        return jsonify({
+            "error": "Name, email and password are required."
+        }), 400
+
     if len(password) < 8:
-        return jsonify({"error": "Password must contain at least 8 characters."}), 400
+        return jsonify({
+            "error": "Password must contain at least 8 characters."
+        }), 400
+
     if len(email) > 254 or "@" not in email:
-        return jsonify({"error": "Enter a valid email address."}), 400
+        return jsonify({
+            "error": "Enter a valid email address."
+        }), 400
 
     connection = get_db()
+
     try:
         connection.execute("BEGIN IMMEDIATE")
+
         cursor = connection.execute("""
-            INSERT INTO users (name, email, password_hash, created_at)
+            INSERT INTO users
+            (name, email, password_hash, created_at)
             VALUES (?, ?, ?, ?)
         """, (
             name,
@@ -240,12 +271,14 @@ def register():
             generate_password_hash(password),
             datetime.now().isoformat(timespec="seconds")
         ))
+
         user_id = cursor.lastrowid
 
-        # Preserve old local records: the first account created becomes their owner.
+        # Preserve existing unassigned meeting records.
         user_count = connection.execute(
             "SELECT COUNT(*) FROM users"
         ).fetchone()[0]
+
         if user_count == 1:
             connection.execute(
                 "UPDATE meetings SET user_id = ? WHERE user_id IS NULL",
@@ -253,15 +286,15 @@ def register():
             )
 
         connection.commit()
+
     except sqlite3.IntegrityError:
         connection.rollback()
-        connection.close()
-        return jsonify({"error": "An account with this email already exists."}), 409
+        return jsonify({
+            "error": "An account with this email already exists."
+        }), 409
+
     finally:
-        try:
-            connection.close()
-        except Exception:
-            pass
+        connection.close()
 
     session.clear()
     session.permanent = True
@@ -271,50 +304,78 @@ def register():
 
     return jsonify({
         "message": "Account created successfully.",
-        "user": {"id": user_id, "name": name, "email": email}
+        "user": {
+            "id": user_id,
+            "name": name,
+            "email": email
+        }
     }), 201
 
 
 @app.route("/auth/login", methods=["POST"])
 def login():
+
     data = request.get_json(silent=True) or {}
+
     email = str(data.get("email", "")).strip().lower()
     password = data.get("password", "")
 
     if not email or not password:
-        return jsonify({"error": "Email and password are required."}), 400
+        return jsonify({
+            "error": "Email and password are required."
+        }), 400
 
     connection = get_db()
-    user = connection.execute(
-        "SELECT id, name, email, password_hash FROM users WHERE email = ?",
-        (email,)
-    ).fetchone()
+
+    user = connection.execute("""
+        SELECT id, name, email, password_hash
+        FROM users
+        WHERE email = ?
+    """, (email,)).fetchone()
+
     connection.close()
 
-    if user is None or not check_password_hash(user["password_hash"], password):
-        return jsonify({"error": "Incorrect email or password."}), 401
+    if user is None:
+        return jsonify({
+            "error": "Incorrect email or password."
+        }), 401
+
+    if not check_password_hash(user["password_hash"], password):
+        return jsonify({
+            "error": "Incorrect email or password."
+        }), 401
 
     session.clear()
     session.permanent = True
+
     session["user_id"] = user["id"]
     session["user_name"] = user["name"]
     session["user_email"] = user["email"]
 
     return jsonify({
         "message": "Login successful.",
-        "user": {"id": user["id"], "name": user["name"], "email": user["email"]}
+        "user": {
+            "id": user["id"],
+            "name": user["name"],
+            "email": user["email"]
+        }
     })
 
 
 @app.route("/auth/logout", methods=["POST"])
 def logout():
+
     session.clear()
-    return jsonify({"message": "Logged out successfully."})
+
+    return jsonify({
+        "message": "Logged out successfully."
+    })
 
 
 @app.route("/auth/me", methods=["GET"])
 @login_required
 def current_user():
+
     return jsonify({
         "user": {
             "id": session["user_id"],
@@ -324,13 +385,12 @@ def current_user():
     })
 
 
-
-
-# =========================================
+# ==========================================
 # TRANSCRIPT HELPERS
-# =========================================
+# ==========================================
 
 def allowed_file(filename):
+
     return (
         "." in filename
         and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -338,13 +398,17 @@ def allowed_file(filename):
 
 
 def clean_transcript(text):
+
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"\b(um|uh|erm)\b", "", text, flags=re.I)
+
     return text.strip()
 
 
 def split_sentences(text):
+
     parts = re.split(r"(?<=[.!?])\s+|[\r\n]+", text)
+
     return [
         part.strip()
         for part in parts
@@ -353,6 +417,7 @@ def split_sentences(text):
 
 
 def remove_noise(sentences):
+
     patterns = [
         r"^show of hands\b",
         r"^those in support\b",
@@ -367,11 +432,12 @@ def remove_noise(sentences):
     ]
 
 
-# =========================================
+# ==========================================
 # TF-IDF SUMMARIZATION
-# =========================================
+# ==========================================
 
 def rank_sentences(sentences, limit=6):
+
     if not sentences:
         return []
 
@@ -379,6 +445,7 @@ def rank_sentences(sentences, limit=6):
         return sentences
 
     try:
+
         vectorizer = TfidfVectorizer(
             stop_words="english",
             ngram_range=(1, 2),
@@ -387,20 +454,27 @@ def rank_sentences(sentences, limit=6):
         )
 
         matrix = vectorizer.fit_transform(sentences)
+
         centroid = np.asarray(matrix.mean(axis=0))
-        scores = cosine_similarity(matrix, centroid).flatten()
+
+        scores = cosine_similarity(
+            matrix, centroid
+        ).flatten()
 
         selected = []
 
         for index in np.argsort(scores)[::-1]:
+
             if len(selected) >= limit:
                 break
 
             duplicate = False
 
             for previous in selected:
+
                 similarity = cosine_similarity(
-                    matrix[index], matrix[previous]
+                    matrix[index],
+                    matrix[previous]
                 )[0][0]
 
                 if similarity > 0.80:
@@ -411,15 +485,16 @@ def rank_sentences(sentences, limit=6):
                 selected.append(index)
 
         selected.sort()
+
         return [sentences[i] for i in selected]
 
     except ValueError:
         return sentences[:limit]
 
 
-# =========================================
-# DECISIONS
-# =========================================
+# ==========================================
+# DECISION EXTRACTION
+# ==========================================
 
 DECISION_PATTERNS = [
     r"\bdecided that\b",
@@ -438,11 +513,14 @@ DECISION_PATTERNS = [
 
 
 def extract_decisions(sentences):
+
     results = []
     seen = set()
 
     for sentence in sentences:
+
         if any(re.search(p, sentence, re.I) for p in DECISION_PATTERNS):
+
             key = sentence.lower()
 
             if key not in seen:
@@ -452,15 +530,12 @@ def extract_decisions(sentences):
     return results[:15]
 
 
-# =========================================
-# ACTION ITEMS
-# =========================================
+# ==========================================
+# ACTION ITEM EXTRACTION
+# ==========================================
 
 ACTION_PATTERNS = [
-    r"\bwill\s+(?:complete|prepare|review|submit|send|create|"
-    r"develop|design|test|check|update|provide|share|organize|"
-    r"schedule|arrange|implement|contact|finish|coordinate|"
-    r"follow up|ensure|investigate|analyze|work on)\b",
+    r"\bwill\s+(?:complete|prepare|review|submit|send|create|develop|design|test|check|update|provide|share|organize|schedule|arrange|implement|contact|finish|coordinate|follow up|ensure|investigate|analyze|work on)\b",
     r"\bshall\s+\w+",
     r"\bmust\s+\w+",
     r"\bneeds to\s+\w+",
@@ -475,15 +550,16 @@ ACTION_PATTERNS = [
 
 
 def extract_owner(sentence):
+
     patterns = [
-        r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+"
-        r"(?:will|shall|must|needs to|has to)\b",
-        r"\bassigned to\s+"
-        r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b"
+        r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:will|shall|must|needs to|has to)\b",
+        r"\bassigned to\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b"
     ]
 
     for pattern in patterns:
+
         match = re.search(pattern, sentence)
+
         if match:
             return match.group(1)
 
@@ -491,6 +567,7 @@ def extract_owner(sentence):
 
 
 def extract_deadline(sentence):
+
     pattern = (
         r"\b(?:by|before|until|within|on)\s+"
         r"(?:next\s+)?"
@@ -500,15 +577,21 @@ def extract_deadline(sentence):
     )
 
     match = re.search(pattern, sentence, re.I)
+
     return match.group(0) if match else "Not specified"
 
 
 def extract_action_items(sentences):
+
     actions = []
     seen = set()
 
     for sentence in sentences:
-        if not any(re.search(p, sentence, re.I) for p in ACTION_PATTERNS):
+
+        if not any(
+            re.search(p, sentence, re.I)
+            for p in ACTION_PATTERNS
+        ):
             continue
 
         if len(sentence.split()) < 5:
@@ -532,12 +615,14 @@ def extract_action_items(sentences):
     return actions[:20]
 
 
-# =========================================
+# ==========================================
 # GENERATE MEETING MINUTES
-# =========================================
+# ==========================================
 
 def generate_structured_summary(transcript):
+
     sentences = split_sentences(transcript)
+
     useful = remove_noise(sentences) or sentences
 
     overview = rank_sentences(useful, 3)
@@ -551,7 +636,9 @@ def generate_structured_summary(transcript):
         "overview": " ".join(overview),
         "discussion_points": discussion,
         "decisions": decisions,
-        "action_items": [item["task"] for item in actions],
+        "action_items": [
+            item["task"] for item in actions
+        ],
         "action_item_details": actions,
         "conclusion": (
             "Review the discussion points, decisions and action items "
@@ -560,16 +647,18 @@ def generate_structured_summary(transcript):
     }
 
 
-# =========================================
+# ==========================================
 # SAVE MEETING AND TASKS
-# =========================================
+# ==========================================
 
 def save_meeting(filename, transcript, summary, user_id):
+
     connection = get_db()
 
     cursor = connection.execute("""
         INSERT INTO meetings
-        (filename, meeting_date, transcript, summary_json, created_at, user_id)
+        (filename, meeting_date, transcript, summary_json,
+         created_at, user_id)
         VALUES (?, ?, ?, ?, ?, ?)
     """, (
         filename,
@@ -583,6 +672,7 @@ def save_meeting(filename, transcript, summary, user_id):
     meeting_id = cursor.lastrowid
 
     for item in summary.get("action_item_details", []):
+
         connection.execute("""
             INSERT INTO action_items
             (meeting_id, task, assigned_to, deadline, status,
@@ -600,47 +690,69 @@ def save_meeting(filename, transcript, summary, user_id):
 
     connection.commit()
     connection.close()
+
     return meeting_id
 
 
-# =========================================
-# API: HEALTH
-# =========================================
+# ==========================================
+# HEALTH CHECK
+# ==========================================
 
 @app.route("/", methods=["GET"])
 def home():
+
     return jsonify({
         "status": "success",
         "message": "AI Meeting Summarizer backend is running"
     })
 
 
-# =========================================
-# API: UPLOAD AUDIO
-# =========================================
+@app.route("/health", methods=["GET"])
+def health_check():
+
+    return jsonify({
+        "status": "success",
+        "message": "Flask backend is working"
+    })
+
+
+# ==========================================
+# UPLOAD AND TRANSCRIBE AUDIO
+# ==========================================
 
 @app.route("/upload", methods=["POST"])
 @login_required
 def upload_audio():
+
     if "file" not in request.files:
-        return jsonify({"error": "No audio file received"}), 400
+        return jsonify({
+            "error": "No audio file received"
+        }), 400
 
     file = request.files["file"]
 
     if not file.filename:
-        return jsonify({"error": "Please select an audio file"}), 400
+        return jsonify({
+            "error": "Please select an audio file"
+        }), 400
 
     if not allowed_file(file.filename):
-        return jsonify({"error": "Unsupported audio format"}), 400
+        return jsonify({
+            "error": "Unsupported audio format"
+        }), 400
 
     filename = secure_filename(file.filename)
+
     unique_name = uuid.uuid4().hex + "_" + filename
+
     audio_path = os.path.join(UPLOAD_FOLDER, unique_name)
 
     file.save(audio_path)
+
     started = time.time()
 
     try:
+
         transcription_start = time.time()
 
         result = model.transcribe(
@@ -655,7 +767,10 @@ def upload_audio():
             verbose=False
         )
 
-        transcript = clean_transcript(result.get("text", ""))
+        transcript = clean_transcript(
+            result.get("text", "")
+        )
+
         transcription_time = time.time() - transcription_start
 
         if not transcript:
@@ -664,10 +779,17 @@ def upload_audio():
             }), 422
 
         summary_start = time.time()
+
         summary = generate_structured_summary(transcript)
+
         summary_time = time.time() - summary_start
 
-        meeting_id = save_meeting(filename, transcript, summary, session['user_id'])
+        meeting_id = save_meeting(
+            filename,
+            transcript,
+            summary,
+            session["user_id"]
+        )
 
         return jsonify({
             "message": "Meeting processed successfully",
@@ -684,13 +806,16 @@ def upload_audio():
         })
 
     except Exception as error:
+
         app.logger.exception("Audio processing failed")
+
         return jsonify({
             "error": "Failed to process audio",
             "details": str(error)
         }), 500
 
     finally:
+
         if os.path.exists(audio_path):
             try:
                 os.remove(audio_path)
@@ -698,13 +823,14 @@ def upload_audio():
                 pass
 
 
-# =========================================
-# API: LIST MEETINGS
-# =========================================
+# ==========================================
+# MEETING HISTORY
+# ==========================================
 
 @app.route("/meetings", methods=["GET"])
 @login_required
 def get_meetings():
+
     connection = get_db()
 
     rows = connection.execute("""
@@ -716,26 +842,31 @@ def get_meetings():
 
     connection.close()
 
-    return jsonify({"meetings": [dict(row) for row in rows]})
+    return jsonify({
+        "meetings": [dict(row) for row in rows]
+    })
 
-
-# =========================================
-# API: OPEN ONE MEETING
-# =========================================
 
 @app.route("/meetings/<int:meeting_id>", methods=["GET"])
 @login_required
 def get_meeting(meeting_id):
+
     connection = get_db()
 
-    row = connection.execute(
-        "SELECT * FROM meetings WHERE id = ? AND user_id = ?",
-        (meeting_id, session["user_id"])
-    ).fetchone()
+    row = connection.execute("""
+        SELECT *
+        FROM meetings
+        WHERE id = ? AND user_id = ?
+    """, (
+        meeting_id,
+        session["user_id"]
+    )).fetchone()
 
     if row is None:
         connection.close()
-        return jsonify({"error": "Meeting not found"}), 404
+        return jsonify({
+            "error": "Meeting not found"
+        }), 404
 
     meeting = dict(row)
 
@@ -745,7 +876,8 @@ def get_meeting(meeting_id):
         summary = {}
 
     task_rows = connection.execute("""
-        SELECT * FROM action_items
+        SELECT *
+        FROM action_items
         WHERE meeting_id = ?
         ORDER BY id ASC
     """, (meeting_id,)).fetchall()
@@ -766,7 +898,9 @@ def get_meeting(meeting_id):
         for task in tasks
     ]
 
-    summary["action_items"] = [task["task"] for task in tasks]
+    summary["action_items"] = [
+        task["task"] for task in tasks
+    ]
 
     meeting["structured_summary"] = summary
     meeting.pop("summary_json", None)
@@ -774,29 +908,39 @@ def get_meeting(meeting_id):
     return jsonify(meeting)
 
 
-# =========================================
-# API: ADD TASK
-# =========================================
+# ==========================================
+# ADD ACTION ITEM
+# ==========================================
 
 @app.route("/meetings/<int:meeting_id>/tasks", methods=["POST"])
 @login_required
 def add_task(meeting_id):
+
     data = request.get_json(silent=True) or {}
+
     task = data.get("task", "")
 
     if not isinstance(task, str) or not task.strip():
-        return jsonify({"error": "Task description is required"}), 400
+        return jsonify({
+            "error": "Task description is required"
+        }), 400
 
     connection = get_db()
 
-    meeting = connection.execute(
-        "SELECT id FROM meetings WHERE id = ? AND user_id = ?",
-        (meeting_id, session["user_id"])
-    ).fetchone()
+    meeting = connection.execute("""
+        SELECT id
+        FROM meetings
+        WHERE id = ? AND user_id = ?
+    """, (
+        meeting_id,
+        session["user_id"]
+    )).fetchone()
 
     if meeting is None:
         connection.close()
-        return jsonify({"error": "Meeting not found"}), 404
+        return jsonify({
+            "error": "Meeting not found"
+        }), 404
 
     cursor = connection.execute("""
         INSERT INTO action_items
@@ -814,13 +958,12 @@ def add_task(meeting_id):
     ))
 
     task_id = cursor.lastrowid
+
     connection.commit()
 
     row = connection.execute(
-        """SELECT action_items.* FROM action_items
-           JOIN meetings ON meetings.id = action_items.meeting_id
-           WHERE action_items.id = ? AND meetings.user_id = ?""",
-        (task_id, session["user_id"])
+        "SELECT * FROM action_items WHERE id = ?",
+        (task_id,)
     ).fetchone()
 
     connection.close()
@@ -831,28 +974,41 @@ def add_task(meeting_id):
     }), 201
 
 
-# =========================================
-# API: UPDATE TASK
-# =========================================
+# ==========================================
+# UPDATE ACTION ITEM
+# ==========================================
 
 @app.route("/tasks/<int:task_id>", methods=["PUT"])
 @login_required
 def update_task(task_id):
+
     data = request.get_json(silent=True) or {}
-    allowed_statuses = ["Pending", "In Progress", "Completed"]
+
+    allowed_statuses = [
+        "Pending",
+        "In Progress",
+        "Completed"
+    ]
 
     connection = get_db()
 
     old = connection.execute("""
         SELECT action_items.*
         FROM action_items
-        JOIN meetings ON meetings.id = action_items.meeting_id
-        WHERE action_items.id = ? AND meetings.user_id = ?
-    """, (task_id, session["user_id"])).fetchone()
+        JOIN meetings
+        ON meetings.id = action_items.meeting_id
+        WHERE action_items.id = ?
+        AND meetings.user_id = ?
+    """, (
+        task_id,
+        session["user_id"]
+    )).fetchone()
 
     if old is None:
         connection.close()
-        return jsonify({"error": "Task not found"}), 404
+        return jsonify({
+            "error": "Task not found"
+        }), 404
 
     task = data.get("task", old["task"])
     assigned_to = data.get("assigned_to", old["assigned_to"])
@@ -861,11 +1017,15 @@ def update_task(task_id):
 
     if not isinstance(task, str) or not task.strip():
         connection.close()
-        return jsonify({"error": "Task description cannot be empty"}), 400
+        return jsonify({
+            "error": "Task description cannot be empty"
+        }), 400
 
     if status not in allowed_statuses:
         connection.close()
-        return jsonify({"error": "Invalid task status"}), 400
+        return jsonify({
+            "error": "Invalid task status"
+        }), 400
 
     connection.execute("""
         UPDATE action_items
@@ -894,59 +1054,74 @@ def update_task(task_id):
     })
 
 
-# =========================================
-# API: DELETE TASK
-# =========================================
+# ==========================================
+# DELETE ACTION ITEM
+# ==========================================
 
 @app.route("/tasks/<int:task_id>", methods=["DELETE"])
 @login_required
 def delete_task(task_id):
+
     connection = get_db()
 
     cursor = connection.execute("""
         DELETE FROM action_items
-        WHERE id = ? AND meeting_id IN (
+        WHERE id = ?
+        AND meeting_id IN (
             SELECT id FROM meetings WHERE user_id = ?
         )
-    """, (task_id, session["user_id"]))
+    """, (
+        task_id,
+        session["user_id"]
+    ))
 
     connection.commit()
     connection.close()
 
     if cursor.rowcount == 0:
-        return jsonify({"error": "Task not found"}), 404
+        return jsonify({
+            "error": "Task not found"
+        }), 404
 
-    return jsonify({"message": "Task deleted successfully"})
+    return jsonify({
+        "message": "Task deleted successfully"
+    })
 
 
-# =========================================
-# API: DASHBOARD STATS
-# =========================================
+# ==========================================
+# DASHBOARD STATISTICS
+# ==========================================
 
 @app.route("/stats", methods=["GET"])
 @login_required
 def dashboard_stats():
+
     connection = get_db()
 
-    total_meetings = connection.execute(
-        "SELECT COUNT(*) FROM meetings WHERE user_id = ?",
-        (session["user_id"],)
-    ).fetchone()[0]
+    total_meetings = connection.execute("""
+        SELECT COUNT(*)
+        FROM meetings
+        WHERE user_id = ?
+    """, (session["user_id"],)).fetchone()[0]
 
     total_actions = connection.execute("""
-        SELECT COUNT(*) FROM action_items
-        JOIN meetings ON meetings.id = action_items.meeting_id
+        SELECT COUNT(*)
+        FROM action_items
+        JOIN meetings
+        ON meetings.id = action_items.meeting_id
         WHERE meetings.user_id = ?
     """, (session["user_id"],)).fetchone()[0]
 
-    rows = connection.execute(
-        "SELECT summary_json FROM meetings WHERE user_id = ?",
-        (session["user_id"],)
-    ).fetchall()
+    rows = connection.execute("""
+        SELECT summary_json
+        FROM meetings
+        WHERE user_id = ?
+    """, (session["user_id"],)).fetchall()
 
     total_decisions = 0
 
     for row in rows:
+
         try:
             summary = json.loads(row["summary_json"])
             total_decisions += len(summary.get("decisions", []))
@@ -963,12 +1138,13 @@ def dashboard_stats():
     })
 
 
-# =========================================
+# ==========================================
 # ERROR HANDLERS
-# =========================================
+# ==========================================
 
 @app.errorhandler(413)
 def file_too_large(error):
+
     return jsonify({
         "error": "Audio file is too large. Maximum size is 200 MB."
     }), 413
@@ -976,26 +1152,23 @@ def file_too_large(error):
 
 @app.errorhandler(404)
 def not_found(error):
-    return jsonify({"error": "API endpoint not found"}), 404
+
+    return jsonify({
+        "error": "API endpoint not found"
+    }), 404
 
 
-@app.errorhandler(500)
-def internal_error(error):
-    return jsonify({"error": "Internal server error"}), 500
-
-
-# =========================================
+# ==========================================
 # START SERVER
-# =========================================
+# ==========================================
 
 if __name__ == "__main__":
+
     print("Starting AI Meeting Summarizer...")
+
     app.run(
         host="127.0.0.1",
         port=5001,
         debug=False,
         use_reloader=False
     )
-
-
-

@@ -36,6 +36,7 @@ function App() {
     assigned_to: "",
     deadline: ""
   });
+
   const [editingTaskId, setEditingTaskId] = useState(null);
   const [editForm, setEditForm] = useState({
     task: "",
@@ -46,15 +47,25 @@ function App() {
   const [savingTask, setSavingTask] = useState(false);
 
   async function apiRequest(path, options = {}) {
-    const response = await fetch(`${BACKEND_URL}${path}`, {
-      ...options,
-      credentials: "include"
-    });
+    let response;
+
+    try {
+      response = await fetch(`${BACKEND_URL}${path}`, {
+        ...options,
+        credentials: "include"
+      });
+    } catch (err) {
+      throw new Error(
+        "Cannot reach the backend. Check Flask and Vite proxy."
+      );
+    }
 
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-      throw new Error(data.error || data.message || "Request failed.");
+      throw new Error(
+        data.error || data.message || `Request failed (${response.status}).`
+      );
     }
 
     return data;
@@ -69,7 +80,8 @@ function App() {
     try {
       await apiRequest("/");
       setBackendStatus("Connected");
-    } catch {
+    } catch (err) {
+      console.error(err);
       setBackendStatus("Disconnected");
     }
   }
@@ -102,7 +114,7 @@ function App() {
       const data = await apiRequest("/stats");
       setStats({ ...EMPTY_STATS, ...data });
     } catch (err) {
-      console.error("Could not load statistics:", err);
+      console.error("Statistics error:", err);
     }
   }
 
@@ -120,24 +132,37 @@ function App() {
 
     try {
       const endpoint =
-        authMode === "register" ? "/auth/register" : "/auth/login";
+        authMode === "register"
+          ? "/auth/register"
+          : "/auth/login";
 
       const payload =
         authMode === "register"
           ? authForm
           : {
-              email: authForm.email,
+              email: authForm.email.trim().toLowerCase(),
               password: authForm.password
             };
 
       const data = await apiRequest(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json"
+        },
         body: JSON.stringify(payload)
       });
 
+      if (!data.user) {
+        throw new Error("Login response did not contain user information.");
+      }
+
       setUser(data.user);
-      setAuthForm({ name: "", email: "", password: "" });
+      setAuthForm({
+        name: "",
+        email: "",
+        password: ""
+      });
+
       setActivePage("Dashboard");
       await refreshData();
 
@@ -147,6 +172,7 @@ function App() {
           : "Welcome back."
       );
     } catch (err) {
+      console.error("Authentication error:", err);
       setError(err.message);
     } finally {
       setAuthLoading(false);
@@ -155,7 +181,10 @@ function App() {
 
   async function handleLogout() {
     try {
-      await apiRequest("/auth/logout", { method: "POST" });
+      await apiRequest("/auth/logout", {
+        method: "POST"
+      });
+
       setUser(null);
       setMeetings([]);
       setResult(null);
@@ -197,9 +226,11 @@ function App() {
       setResult(meeting);
       setActivePage("Summary");
       setFile(null);
+
       showMessage("Meeting processed successfully.");
       await refreshData();
     } catch (err) {
+      console.error("Upload error:", err);
       setError(err.message);
     } finally {
       setProcessing(false);
@@ -240,6 +271,7 @@ function App() {
   }
 
   async function reloadCurrentMeeting() {
+    if (!result?.id) return;
     const meeting = await apiRequest(`/meetings/${result.id}`);
     setResult(meeting);
   }
@@ -310,7 +342,13 @@ function App() {
       });
 
       await reloadCurrentMeeting();
-      setNewTask({ task: "", assigned_to: "", deadline: "" });
+
+      setNewTask({
+        task: "",
+        assigned_to: "",
+        deadline: ""
+      });
+
       showMessage("Task added.");
       await loadStats();
     } catch (err) {
@@ -324,7 +362,10 @@ function App() {
     if (!window.confirm("Delete this task?")) return;
 
     try {
-      await apiRequest(`/tasks/${taskId}`, { method: "DELETE" });
+      await apiRequest(`/tasks/${taskId}`, {
+        method: "DELETE"
+      });
+
       await reloadCurrentMeeting();
       showMessage("Task deleted.");
       await loadStats();
@@ -336,8 +377,8 @@ function App() {
   function downloadMinutes() {
     if (!result) return;
 
-    const summary = result.structured_summary || {};
-    const tasks = summary.action_item_details || [];
+    const s = result.structured_summary || {};
+    const items = s.action_item_details || [];
 
     const content = [
       "AI MEETING SUMMARIZER - MEETING MINUTES",
@@ -345,26 +386,22 @@ function App() {
       `Date: ${result.meeting_date || ""}`,
       "",
       "MEETING OVERVIEW",
-      summary.overview || "",
+      s.overview || "",
       "",
       "DISCUSSION POINTS",
-      ...(summary.discussion_points || []).map(
-        (item, i) => `${i + 1}. ${item}`
-      ),
+      ...(s.discussion_points || []).map((x, i) => `${i + 1}. ${x}`),
       "",
       "DECISIONS",
-      ...(summary.decisions || []).map(
-        (item, i) => `${i + 1}. ${item}`
-      ),
+      ...(s.decisions || []).map((x, i) => `${i + 1}. ${x}`),
       "",
       "ACTION ITEMS",
-      ...tasks.map(
-        (task, i) =>
-          `${i + 1}. ${task.task}\nAssigned to: ${task.assigned_to}\nDeadline: ${task.deadline}\nStatus: ${task.status}`
+      ...items.map(
+        (x, i) =>
+          `${i + 1}. ${x.task}\nAssigned to: ${x.assigned_to}\nDeadline: ${x.deadline}\nStatus: ${x.status}`
       ),
       "",
       "CONCLUSION",
-      summary.conclusion || "",
+      s.conclusion || "",
       "",
       "TRANSCRIPT",
       result.transcript || ""
@@ -373,11 +410,14 @@ function App() {
     const blob = new Blob([content], {
       type: "text/plain;charset=utf-8"
     });
+
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
+
     link.href = url;
     link.download = "meeting-minutes.txt";
     link.click();
+
     URL.revokeObjectURL(url);
   }
 
@@ -399,18 +439,27 @@ function App() {
           padding: "32px",
           boxSizing: "border-box"
         }}>
-          <div style={{ textAlign: "center", marginBottom: "24px" }}>
-            <div className="brand-icon" style={{ margin: "0 auto 12px" }}>
+          <div style={{
+            textAlign: "center",
+            marginBottom: "24px"
+          }}>
+            <div className="brand-icon" style={{
+              margin: "0 auto 12px"
+            }}>
               AI
             </div>
             <h1>Meeting AI</h1>
             <p className="muted">Secure AI Meeting Summarizer</p>
           </div>
 
-          {error && <div className="alert alert-error">{error}</div>}
+          {error && (
+            <div className="alert alert-error">{error}</div>
+          )}
 
           <h2>
-            {authMode === "register" ? "Create your account" : "Welcome back"}
+            {authMode === "register"
+              ? "Create your account"
+              : "Welcome back"}
           </h2>
 
           <p className="muted">
@@ -427,7 +476,10 @@ function App() {
                   type="text"
                   value={authForm.name}
                   onChange={e =>
-                    setAuthForm({ ...authForm, name: e.target.value })
+                    setAuthForm({
+                      ...authForm,
+                      name: e.target.value
+                    })
                   }
                   placeholder="Your name"
                   autoComplete="name"
@@ -442,7 +494,10 @@ function App() {
                 type="email"
                 value={authForm.email}
                 onChange={e =>
-                  setAuthForm({ ...authForm, email: e.target.value })
+                  setAuthForm({
+                    ...authForm,
+                    email: e.target.value
+                  })
                 }
                 placeholder="you@example.com"
                 autoComplete="email"
@@ -456,12 +511,17 @@ function App() {
                 type="password"
                 value={authForm.password}
                 onChange={e =>
-                  setAuthForm({ ...authForm, password: e.target.value })
+                  setAuthForm({
+                    ...authForm,
+                    password: e.target.value
+                  })
                 }
                 placeholder="At least 8 characters"
                 minLength={8}
                 autoComplete={
-                  authMode === "register" ? "new-password" : "current-password"
+                  authMode === "register"
+                    ? "new-password"
+                    : "current-password"
                 }
                 required
               />
@@ -479,10 +539,14 @@ function App() {
             </button>
           </form>
 
-          <p style={{ textAlign: "center", marginTop: "20px" }}>
+          <p style={{
+            textAlign: "center",
+            marginTop: "20px"
+          }}>
             {authMode === "register"
               ? "Already have an account? "
               : "New to Meeting AI? "}
+
             <button
               type="button"
               className="text-btn"
@@ -528,7 +592,9 @@ function App() {
           {pages.map(([name, icon]) => (
             <button
               key={name}
-              className={`nav-link ${activePage === name ? "active" : ""}`}
+              className={`nav-link ${
+                activePage === name ? "active" : ""
+              }`}
               onClick={() => {
                 setActivePage(name);
                 setError("");
@@ -568,6 +634,7 @@ function App() {
               Manage your meetings, summaries and action items.
             </p>
           </div>
+
           <button
             className="primary-btn"
             onClick={() => setActivePage("Upload Meeting")}
@@ -589,6 +656,7 @@ function App() {
               <h2>Recent Meetings</h2>
               <p className="muted">Your latest processed meetings.</p>
             </div>
+
             <button
               className="text-btn"
               onClick={() => setActivePage("Meeting History")}
@@ -655,8 +723,13 @@ function App() {
               />
             </label>
 
-            <button className="primary-btn full-btn" disabled={processing}>
-              {processing ? "Processing audio..." : "Generate Meeting Summary"}
+            <button
+              className="primary-btn full-btn"
+              disabled={processing}
+            >
+              {processing
+                ? "Processing audio..."
+                : "Generate Meeting Summary"}
             </button>
           </form>
 
@@ -670,10 +743,26 @@ function App() {
         <section className="panel steps-panel">
           <h2>How it works</h2>
           <div className="steps-grid">
-            <div><b>01</b><strong>Upload audio</strong><p>Choose your recording.</p></div>
-            <div><b>02</b><strong>Transcription</strong><p>Whisper converts speech into text.</p></div>
-            <div><b>03</b><strong>Smart summary</strong><p>TF-IDF extracts important content.</p></div>
-            <div><b>04</b><strong>Manage tasks</strong><p>Edit and track action items.</p></div>
+            <div>
+              <b>01</b>
+              <strong>Upload audio</strong>
+              <p>Choose your recording.</p>
+            </div>
+            <div>
+              <b>02</b>
+              <strong>Transcription</strong>
+              <p>Whisper converts speech into text.</p>
+            </div>
+            <div>
+              <b>03</b>
+              <strong>Smart summary</strong>
+              <p>TF-IDF extracts important content.</p>
+            </div>
+            <div>
+              <b>04</b>
+              <strong>Manage tasks</strong>
+              <p>Edit and track action items.</p>
+            </div>
           </div>
         </section>
       </>
@@ -703,25 +792,36 @@ function App() {
                 <input
                   value={editForm.assigned_to}
                   onChange={e =>
-                    setEditForm({ ...editForm, assigned_to: e.target.value })
+                    setEditForm({
+                      ...editForm,
+                      assigned_to: e.target.value
+                    })
                   }
                 />
               </label>
+
               <label>
                 Deadline
                 <input
                   value={editForm.deadline}
                   onChange={e =>
-                    setEditForm({ ...editForm, deadline: e.target.value })
+                    setEditForm({
+                      ...editForm,
+                      deadline: e.target.value
+                    })
                   }
                 />
               </label>
+
               <label>
                 Status
                 <select
                   value={editForm.status}
                   onChange={e =>
-                    setEditForm({ ...editForm, status: e.target.value })
+                    setEditForm({
+                      ...editForm,
+                      status: e.target.value
+                    })
                   }
                 >
                   <option>Pending</option>
@@ -748,6 +848,7 @@ function App() {
           <>
             <div className="task-top">
               <div className="task-number">{index + 1}</div>
+
               <div className="task-main">
                 <strong>{task.task}</strong>
                 <div className="task-meta">
@@ -755,6 +856,7 @@ function App() {
                   <span>Deadline: {task.deadline || "Not specified"}</span>
                 </div>
               </div>
+
               <span className={`task-status ${
                 String(task.status).toLowerCase().replace(" ", "-")
               }`}>
@@ -823,6 +925,7 @@ function App() {
               {result.filename} · {result.meeting_date}
             </p>
           </div>
+
           <button className="primary-btn" onClick={downloadMinutes}>
             ↓ Download Minutes
           </button>
@@ -843,7 +946,9 @@ function App() {
                 <li key={index}>{point}</li>
               ))}
             </ol>
-          ) : <p className="muted">No discussion points found.</p>}
+          ) : (
+            <p className="muted">No discussion points found.</p>
+          )}
         </section>
 
         <section className="panel">
@@ -854,7 +959,9 @@ function App() {
                 <li key={index}>{decision}</li>
               ))}
             </ul>
-          ) : <p className="muted">No decisions identified.</p>}
+          ) : (
+            <p className="muted">No decisions identified.</p>
+          )}
         </section>
 
         <section className="panel">
@@ -868,6 +975,7 @@ function App() {
 
           <form className="add-task-form" onSubmit={addTask}>
             <h3>Add a new task</h3>
+
             <label>
               Task description *
               <textarea
@@ -886,32 +994,48 @@ function App() {
                 <input
                   value={newTask.assigned_to}
                   onChange={e =>
-                    setNewTask({ ...newTask, assigned_to: e.target.value })
+                    setNewTask({
+                      ...newTask,
+                      assigned_to: e.target.value
+                    })
                   }
                   placeholder="Person responsible"
                 />
               </label>
+
               <label>
                 Deadline
                 <input
                   value={newTask.deadline}
                   onChange={e =>
-                    setNewTask({ ...newTask, deadline: e.target.value })
+                    setNewTask({
+                      ...newTask,
+                      deadline: e.target.value
+                    })
                   }
                   placeholder="e.g. Monday"
                 />
               </label>
             </div>
 
-            <button className="primary-btn small-btn" disabled={savingTask}>
+            <button
+              className="primary-btn small-btn"
+              disabled={savingTask}
+            >
               {savingTask ? "Adding..." : "+ Add Task"}
             </button>
           </form>
 
           <div className="task-summary">
-            <span>Pending: {tasks.filter(t => t.status === "Pending").length}</span>
-            <span>In Progress: {tasks.filter(t => t.status === "In Progress").length}</span>
-            <span>Completed: {tasks.filter(t => t.status === "Completed").length}</span>
+            <span>
+              Pending: {tasks.filter(t => t.status === "Pending").length}
+            </span>
+            <span>
+              In Progress: {tasks.filter(t => t.status === "In Progress").length}
+            </span>
+            <span>
+              Completed: {tasks.filter(t => t.status === "Completed").length}
+            </span>
           </div>
 
           {tasks.length ? (
@@ -952,6 +1076,7 @@ function App() {
             <h1>Meeting History</h1>
             <p className="muted">Open a previous meeting.</p>
           </div>
+
           <button className="primary-btn" onClick={refreshData}>
             Refresh
           </button>
@@ -991,18 +1116,23 @@ function App() {
           <div>
             <p className="eyebrow">APPLICATION</p>
             <h1>Settings</h1>
-            <p className="muted">Backend connection and application information.</p>
+            <p className="muted">
+              Backend connection and application information.
+            </p>
           </div>
         </div>
 
         <section className="panel settings-panel">
           <h2>Backend Connection</h2>
           <p>Status: <strong>{backendStatus}</strong></p>
-          <p className="muted">Backend URL: {BACKEND_URL}</p>
+          <p className="muted">Backend URL: {BACKEND_URL || "Vite proxy"}</p>
+
           <button className="outline-btn" onClick={checkBackend}>
             Test connection
           </button>
+
           <hr />
+
           <h2>About</h2>
           <p className="muted">
             AI Meeting Summarizer uses Whisper for speech-to-text
@@ -1024,6 +1154,7 @@ function App() {
       <main className="main-content">
         <header className="topbar">
           <span>AI Meeting Summarizer</span>
+
           <div style={{
             display: "flex",
             alignItems: "center",
@@ -1035,7 +1166,9 @@ function App() {
               }`} />
               {backendStatus}
             </span>
+
             <span className="muted">{user.name}</span>
+
             <button className="outline-btn" onClick={handleLogout}>
               Logout
             </button>
@@ -1085,4 +1218,3 @@ function EmptyState({ text }) {
 }
 
 export default App;
-

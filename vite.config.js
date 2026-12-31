@@ -1,17 +1,35 @@
 
-import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: '0.0.0.0',
+    host: "0.0.0.0",
+    port: 5173,
+    strictPort: true,
+    allowedHosts: [".trycloudflare.com"],
     proxy: {
-      '/auth': 'http://127.0.0.1:5001',
-      '/upload': 'http://127.0.0.1:5001',
-      '/meetings': 'http://127.0.0.1:5001',
-      '/tasks': 'http://127.0.0.1:5001',
-      '/stats': 'http://127.0.0.1:5001',
-    },
-  },
-})
+      "/auth": {
+        target: "http://127.0.0.1:5001",
+        changeOrigin: true
+      },
+      "/meetings": {
+        target: "http://127.0.0.1:5001",
+        changeOrigin: true
+      },
+      "/stats": {
+        target: "http://127.0.0.1:5001",
+        changeOrigin: true
+      },
+      "/upload": {
+        target: "http://127.0.0.1:5001",
+        changeOrigin: true
+      },
+      "/tasks": {
+        target: "http://127.0.0.1:5001",
+        changeOrigin: true
+      }
+    }
+  }
+});
